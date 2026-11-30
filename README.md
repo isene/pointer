@@ -267,6 +267,12 @@ See the [Fe₂O₃ suite overview](https://github.com/isene/fe2o3) and the [land
 - `navi` for cheatsheets
 - `curl` for AI integration
 
+## Energy
+
+The energy badge at the top works like the label on a fridge.
+[grade](https://github.com/isene/grade#grades-measured) measured pointer while nobody used the laptop. It used under 0.1 mW, which is class A.
+The classes run from A, under 1 mW, to G, over 300 mW.
+
 ## License
 
 [Unlicense](https://unlicense.org/) - public domain.
