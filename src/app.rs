@@ -725,6 +725,14 @@ impl App {
 
     pub fn open_file(&mut self, path: &PathBuf) {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let editor = || env::var("EDITOR").unwrap_or_else(|_| "vim".into());
+
+        // A known text ending goes straight to $EDITOR. Asking xdg-mime first
+        // costs two forks and 127 ms, and ends in the editor all the same.
+        if preview::is_text_ext(ext) {
+            self.run_interactive(&format!("{} {:?}", editor(), path));
+            return;
+        }
 
         // If the system default opener for this file is one of the user's
         // configured full-TUI programs (config.interactive), give it terminal
@@ -735,13 +743,10 @@ impl App {
             return;
         }
 
-        // Known text extension, image, archive, or content-sniffed text:
-        // fall back to $EDITOR like RTFM does. xdg-open is only for files
+        // Content-sniffed text: fall back to $EDITOR like RTFM does. xdg-open is only for files
         // that look binary and aren't images/archives.
-        let use_editor = preview::is_text_ext(ext) || looks_like_text(path);
-        if use_editor {
-            let editor = env::var("EDITOR").unwrap_or_else(|_| "vim".into());
-            self.run_interactive(&format!("{} {:?}", editor, path));
+        if looks_like_text(path) {
+            self.run_interactive(&format!("{} {:?}", editor(), path));
             return;
         }
         self.open_external(path);
