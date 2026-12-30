@@ -184,7 +184,7 @@ impl App {
             let src = &items[0];
             let mut dest = cwd.join(src.file_name().unwrap_or_default());
             dest = unique_dest(dest);
-            if fs::rename(src, &dest).is_ok() {
+            if move_path(src, &dest).is_ok() {
                 self.undo_stack.push(UndoOp::Move { moves: vec![(dest, src.clone())] });
                 self.msg_success("Moved 1 item");
             } else {
@@ -208,7 +208,7 @@ impl App {
                 let name = src.file_name().unwrap_or_default();
                 let mut dest = cwd.join(name);
                 dest = unique_dest(dest);
-                if fs::rename(src, &dest).is_ok() {
+                if move_path(src, &dest).is_ok() {
                     moves.push((dest, src.clone()));
                 }
             }
@@ -321,7 +321,7 @@ impl App {
                     .as_secs();
                 let trash_name = format!("{}_{}", ts, name);
                 let trash_path = trash_dir.join(&trash_name);
-                if fs::rename(src, &trash_path).is_ok() {
+                if move_path(src, &trash_path).is_ok() {
                     trash_paths.push((trash_path, src.clone()));
                     deleted.push(src.clone());
                 }
@@ -340,7 +340,10 @@ impl App {
             });
         }
         self.tagged.retain(|p| !deleted.contains(p));
-        if trash {
+        if deleted.len() < items.len() {
+            self.msg_error(&format!("{} of {} item(s) could not be deleted",
+                items.len() - deleted.len(), items.len()));
+        } else if trash {
             self.msg_success(&format!("Moved {} item(s) to trash", deleted.len()));
         } else {
             self.msg_success(&format!("Deleted {} item(s)", deleted.len()));
@@ -449,23 +452,26 @@ impl App {
                 self.msg_success(&format!("Undid copy ({} items)", created.len()));
             }
             UndoOp::Move { moves } => {
-                for (dest, original) in &moves {
-                    let _ = fs::rename(dest, original);
+                let done = moves.iter().filter(|(dest, original)| move_path(dest, original).is_ok()).count();
+                if done < moves.len() {
+                    self.msg_error(&format!("Undid {} of {} moves", done, moves.len()));
+                } else {
+                    self.msg_success(&format!("Undid move ({} items)", done));
                 }
-                self.msg_success(&format!("Undid move ({} items)", moves.len()));
             }
             UndoOp::Rename { old, new } => {
                 let _ = fs::rename(&new, &old);
                 self.msg_success("Undid rename");
             }
             UndoOp::Delete { trash_paths, .. } => {
-                for (trash_path, original) in &trash_paths {
-                    let _ = fs::rename(trash_path, original);
-                }
+                let done = trash_paths.iter().filter(|(trash, original)| move_path(trash, original).is_ok()).count();
                 if trash_paths.is_empty() {
                     self.msg_error("Cannot undo permanent delete");
+                } else if done < trash_paths.len() {
+                    self.msg_error(&format!("Restored {} of {} item(s), the rest is still in the trash",
+                        done, trash_paths.len()));
                 } else {
-                    self.msg_success(&format!("Restored {} item(s) from trash", trash_paths.len()));
+                    self.msg_success(&format!("Restored {} item(s) from trash", done));
                 }
             }
             UndoOp::Link { created } => {
@@ -626,6 +632,53 @@ fn unique_dest(mut path: PathBuf) -> PathBuf {
     }
 }
 
+/// Move `src` to `dest`. A rename cannot cross file systems (a USB stick, a
+/// mounted folder), so there the whole of `src` is copied first, and removed
+/// only when the copy is complete.
+fn move_path(src: &Path, dest: &Path) -> std::io::Result<()> {
+    match fs::rename(src, dest) {
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {}
+        done => return done,
+    }
+    if fs::symlink_metadata(dest).is_ok() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    if let Err(e) = copy_whole(src, dest) {
+        let _ = remove_path(dest);
+        return Err(e);
+    }
+    remove_path(src)
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
+}
+
+/// Copy a file, link or folder with its dates and access bits.
+fn copy_whole(src: &Path, dest: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(src)?;
+    if meta.is_symlink() {
+        return std::os::unix::fs::symlink(fs::read_link(src)?, dest);
+    }
+    if meta.is_dir() {
+        fs::create_dir(dest)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            copy_whole(&entry.path(), &dest.join(entry.file_name()))?;
+        }
+        fs::set_permissions(dest, meta.permissions())?;
+    } else if meta.is_file() {
+        fs::copy(src, dest)?;
+    } else {
+        // Reading a pipe or a device would never end.
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    if let (Ok(file), Ok(time)) = (fs::File::open(dest), meta.modified()) {
+        let _ = file.set_modified(time);
+    }
+    Ok(())
+}
+
 fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dest)?;
     for entry in fs::read_dir(src)? {
@@ -715,4 +768,26 @@ fn apply_rename_pattern(name: &str, pattern: &str) -> String {
         return format!("{}{}{}", stem, suffix, ext);
     }
     name.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// /dev/shm and the build folder are two file systems on a normal machine.
+    #[test]
+    fn a_folder_moves_to_another_file_system() {
+        let from = std::env::current_dir().unwrap().join(format!("target/mv-{}", std::process::id()));
+        let to = PathBuf::from(format!("/dev/shm/mv-{}", std::process::id()));
+        fs::create_dir_all(from.join("sub")).unwrap();
+        fs::write(from.join("sub/a"), b"hello").unwrap();
+        std::os::unix::fs::symlink("sub/a", from.join("link")).unwrap();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::open(from.join("sub/a")).unwrap().set_modified(old).unwrap();
+        move_path(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert_eq!(fs::read(to.join("link")).unwrap(), b"hello");
+        assert_eq!(fs::metadata(to.join("sub/a")).unwrap().modified().unwrap(), old);
+        fs::remove_dir_all(&to).unwrap();
+    }
 }

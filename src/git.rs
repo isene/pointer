@@ -418,21 +418,9 @@ impl App {
                 // Parse "timestamp_originalname" format
                 let (date_str, orig_name) = if let Some(pos) = raw_name.find('_') {
                     let ts_str = &raw_name[..pos];
-                    if let Ok(ts) = ts_str.parse::<i64>() {
-                        let secs = ts % 86400;
-                        let days = ts / 86400;
-                        let h = secs / 3600; let m = (secs % 3600) / 60;
-                        // Simple date from days since epoch
-                        let d2 = days + 719468;
-                        let era = if d2 >= 0 { d2 } else { d2 - 146096 } / 146097;
-                        let doe = d2 - era * 146097;
-                        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-                        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-                        let mp = (5 * doy + 2) / 153;
-                        let day = doy - (153 * mp + 2) / 5 + 1;
-                        let mon = if mp < 10 { mp + 3 } else { mp - 9 };
-                        let y = yoe + era * 400 + if mon <= 2 { 1 } else { 0 };
-                        (format!("{:04}-{:02}-{:02} {:02}:{:02}", y, mon, day, h, m),
+                    if let Ok(ts) = ts_str.parse::<u64>() {
+                        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(ts);
+                        (crate::entry::format_time(at),
                          raw_name[pos + 1..].to_string())
                     } else {
                         (String::new(), raw_name.clone())
